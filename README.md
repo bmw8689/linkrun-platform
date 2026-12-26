@@ -148,7 +148,7 @@ Linux 上如果系统不认这个协议，看 `~/.local/share/applications/` 下
 | 检查 | 结果 |
 |---|---|
 | `cargo check --all-targets`（Linux + Tauri 2 依赖） | ✅ 通过 |
-| `cargo test --lib` | ✅ 13 个用例全过 |
+| `cargo test --lib` | ✅ 12 个用例全过 |
 | 清单签名自检 + 篡改必须失败 | ✅ 通过 |
 
 其中 `demo_manifest_signed_by_python_verifies` 这条最关键：demo 清单是 Python 工具签的，
