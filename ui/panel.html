@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>权限与设置</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <h1>权限与设置</h1>
+  <p class="sub" id="info">读取中…</p>
+
+  <h2>已授权应用</h2>
+  <div class="list" id="grants"><div class="empty">暂无授权记录</div></div>
+  <div class="row" style="margin-top:8px">
+    <button id="reload" class="ghost">刷新</button>
+    <span class="sub" style="margin:0">撤销后，该应用下次调用原生能力会重新弹窗确认</span>
+  </div>
+
+  <h2>串口占用</h2>
+  <div class="list" id="devices"><div class="empty">没有会话在跑，看不到占用</div></div>
+  <p class="sub">串口是独占资源：一个应用占着，别的应用会拿到 <code>E_DEVICE_BUSY</code>，占着不放则 60 秒后自动回收。</p>
+
+<script>
+const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+const $ = id => document.getElementById(id);
+
+async function loadInfo() {
+  try {
+    const i = await invoke('admin_info');
+    $('info').innerHTML = `基座 v${i.version} · 运行中会话 <b>${i.sessions}</b> 个 · 协议 <code>${i.protocol}</code>`;
+  } catch (e) {
+    $('info').textContent = '读取基座信息失败：' + e;
+  }
+}
+
+async function loadGrants() {
+  const box = $('grants');
+  let all = [];
+  try { all = await invoke('admin_list_grants'); } catch (e) { box.innerHTML = `<div class="empty">读取失败：${e}</div>`; return; }
+  if (!all.length) { box.innerHTML = '<div class="empty">暂无授权记录</div>'; return; }
+  box.innerHTML = '';
+  all.forEach(app => {
+    const row = document.createElement('div');
+    row.className = 'item';
+    const tags = app.grants
+      .map(g => `<span class="tag" title="${g.grantType}">${g.name}</span>`)
+      .join(' ');
+    row.innerHTML = `<span class="grow"><b>${app.appId}</b><br>${tags}</span>`;
+    const btn = document.createElement('button');
+    btn.textContent = '全部撤销';
+    btn.onclick = async () => {
+      await invoke('admin_revoke', { appId: app.appId, perm: null });
+      await Promise.all([loadGrants(), loadInfo()]);
+    };
+    row.appendChild(btn);
+    box.appendChild(row);
+  });
+}
+
+async function loadDevices() {
+  const box = $('devices');
+  let d;
+  try { d = await invoke('admin_devices'); } catch (e) { box.innerHTML = `<div class="empty">读取失败：${e}</div>`; return; }
+  box.innerHTML = '';
+  if (!d.devices.length) {
+    const p = document.createElement('div');
+    p.className = 'empty';
+    p.textContent = d.ports.length ? `本机 ${d.ports.length} 个串口都空闲：${d.ports.map(x => x.name).join('、')}` : '本机没发现串口';
+    box.appendChild(p);
+  } else {
+    d.devices.forEach(x => {
+      const row = document.createElement('div');
+      row.className = 'item';
+      const sec = Math.round(x.heldMs / 1000);
+      row.innerHTML = `<span class="grow mono">${x.deviceKey}</span>
+        <span class="tag">${x.owner || x.appId}</span>
+        <span class="tag">已占用 ${sec}s / ${Math.round(x.timeoutMs / 1000)}s</span>`;
+      box.appendChild(row);
+    });
+  }
+}
+
+$('reload').onclick = () => { loadGrants(); loadInfo(); loadDevices(); };
+document.addEventListener('DOMContentLoaded', () => { loadInfo(); loadGrants(); loadDevices(); });
+</script>
+</body>
+</html>

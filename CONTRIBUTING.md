@@ -19,13 +19,14 @@
 - **不要相信前端传的身份**：appId / sessionId 一律从窗口 label 推，不许从 payload 里读。
 - **私钥永远不进仓库**：`tools/keys/` 已经在 .gitignore 里，别手滑提交。
 - 新增错误码要同步更新 `SPEC.md §5` 和 `src-tauri/src/error.rs`。
+- 改了签名/清单/权限相关逻辑，补一条 `cargo test` 用例；CI 会替你编一遍。
 
 ## 想先做哪块（按难度排）
 
 | 方向 | 起点 | 说明 |
 |---|---|---|
 | ~~协议关联 `linkrun://`~~ ✅ 已做 | `src-tauri/lib.rs` | deep-link + single-instance 已接；剩下的是各平台打包验证 |
-| 权限管理独立窗口 | `ui/` + 新命令 | 现在授权管理挂在主页里，架构文档要求独立面板 |
+| ~~权限管理独立窗口~~ ✅ 已做 | `ui/panel.html` + `open_panel` / `admin_devices` | 顺带加了串口占用一览 |
 | 蓝牙 / GPIO | `device.rs` + `ipc.rs` | 照 serial 的写法复制一套：占用表 → 白名单 → 句柄 → 事件 |
 | 离线缓存 | `manifest.offline.cacheList` | 按 appId 分目录，ETag 增量更新，断网兜底 |
 | 计费 | `billing.rs` | 远端 `verifyUrl` 校验 + 本地计时 + 耗尽时推 `time-out` 并拦截硬件接口 |

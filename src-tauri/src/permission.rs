@@ -147,3 +147,56 @@ impl PermissionService {
         }).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn svc() -> PermissionService {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("linkrun-test-{}-{}", crate::next_counter(), nanos));
+        PermissionService::open(&dir.join("perm.db")).expect("建库失败")
+    }
+
+    #[test]
+    fn grant_save_get_revoke() {
+        let s = svc();
+        assert!(s.get("com.a", "serial").is_none());
+
+        s.save("com.a", "serial", GrantType::Persistent).unwrap();
+        assert_eq!(s.get("com.a", "serial"), Some(GrantType::Persistent));
+
+        // 重复保存是覆盖，不该报错也不该出现两条
+        s.save("com.a", "serial", GrantType::Session).unwrap();
+        assert_eq!(s.get("com.a", "serial"), Some(GrantType::Session));
+        assert_eq!(s.list("com.a").len(), 1);
+
+        s.revoke("com.a", Some("serial")).unwrap();
+        assert!(s.get("com.a", "serial").is_none());
+        assert!(s.list("com.a").is_empty());
+    }
+
+    #[test]
+    fn apps_are_isolated() {
+        let s = svc();
+        s.save("com.a", "serial", GrantType::Persistent).unwrap();
+        s.save("com.b", "serial", GrantType::Persistent).unwrap();
+        assert_eq!(s.list_all().len(), 2);
+
+        s.revoke("com.a", None).unwrap();
+        assert!(s.list("com.a").is_empty());
+        assert_eq!(s.get("com.b", "serial"), Some(GrantType::Persistent));
+    }
+
+    #[test]
+    fn grant_type_str_roundtrip() {
+        for g in [GrantType::Once, GrantType::Session, GrantType::Persistent] {
+            assert_eq!(GrantType::parse(g.as_str()), Some(g));
+        }
+        assert_eq!(GrantType::parse("always"), Some(GrantType::Persistent));
+        assert_eq!(GrantType::parse("whatever"), None);
+    }
+}

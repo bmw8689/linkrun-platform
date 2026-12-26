@@ -24,7 +24,7 @@
 | EventBus 事件总线 | `src-tauri/src/event.rs` |
 | IpcRouter 消息路由 | `src-tauri/src/ipc.rs` |
 | AppSessionManager 会话 | `src-tauri/src/session.rs` |
-| UiService 内置界面 | `ui/`（主页 `index.html`、权限弹窗 `permission.html`） |
+| UiService 内置界面 | `ui/`（主页 `index.html`、权限弹窗 `permission.html`、权限与设备面板 `panel.html`） |
 | Web 侧 SDK | `sdk/linkrun-sdk.js` |
 | 统一错误码 | `src-tauri/src/error.rs` |
 | 主进程装配 + 启动总线 | `src-tauri/src/lib.rs` |
@@ -142,15 +142,24 @@ Linux 上如果系统不认这个协议，看 `~/.local/share/applications/` 下
 
 ## 7. 本机验证情况（说实话）
 
-我本地这台机器缺 `webkit2gtk-4.1` 系统库，**编译验证放到 CI 里做**
-（`.github/workflows/ci.yml`：Ubuntu + Tauri 依赖 + `cargo check --all-targets` + `cargo test`），
-每次推代码 GitHub 会真编一遍。本地只做到了「rustc 语法级零错误」。
+我本地这台机器缺 `webkit2gtk-4.1` 系统库编不了 Tauri，所以**编译验证放在 CI**
+（`.github/workflows/ci.yml`）。当前 main 分支的 CI 是绿的：
+
+| 检查 | 结果 |
+|---|---|
+| `cargo check --all-targets`（Linux + Tauri 2 依赖） | ✅ 通过 |
+| `cargo test --lib` | ✅ 13 个用例全过 |
+| 清单签名自检 + 篡改必须失败 | ✅ 通过 |
+
+其中 `demo_manifest_signed_by_python_verifies` 这条最关键：demo 清单是 Python 工具签的，
+Rust 侧验签必须过——跨语言的签名规范化如果跑偏了，这条会立刻红。
 
 已经在本机实测通过的部分：
 
 - 清单签名 + 验签：`tools/sign_manifest.py` 生成 → 签名 → 校验，全部通过；
 - demo 站点三件套可达：`index.html` / `manifest.json` / `linkrun-sdk.js` 均 200；
-- SDK：用 Node 模拟基座桥，请求/响应/错误码/事件/hex 转换全部按 SPEC 走通。
+- SDK：用 Node 模拟基座桥，请求/响应/错误码/事件/hex 转换全部按 SPEC 走通；
+- 篡改检测：改一个字段后验签必须失败，本地和 CI 都实测拒绝。
 
 Tauri 那边报错的路子一般是这三类，按顺序看：
 `capabilities` 里 remote 域名没匹配 → 网页报 `E_NO_BRIDGE`；

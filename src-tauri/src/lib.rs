@@ -130,6 +130,69 @@ async fn open_link(app: AppHandle, link: String) -> Value {
     }
 }
 
+/// 打开独立权限面板窗口（架构文档 UiService 第 2 页）
+#[tauri::command]
+fn open_panel(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("panel") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(&app, "panel", WebviewUrl::App("panel.html".into()))
+        .title("权限与设置")
+        .inner_size(600.0, 640.0)
+        .min_inner_size(460.0, 420.0)
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// 基座信息：版本、会话数、数据目录
+#[tauri::command]
+fn admin_info(state: tauri::State<'_, AppState>) -> Value {
+    let sessions = state.sessions.lock().map(|m| m.len()).unwrap_or(0);
+    let data_dir = state
+        .app
+        .path()
+        .app_data_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    json!({
+        "version": BASE_VERSION,
+        "sessions": sessions,
+        "dataDir": data_dir,
+        "protocol": "linkrun://",
+    })
+}
+
+/// 设备占用一览（谁占着哪个口、占了多久）
+#[tauri::command]
+fn admin_devices(state: tauri::State<'_, AppState>) -> Value {
+    let now = now_ms();
+    let held: Vec<Value> = state
+        .devices
+        .lock()
+        .map(|d| d.snapshot())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| {
+            json!({
+                "deviceKey": r.device_key,
+                "type": r.device_type,
+                "appId": r.owner_app,
+                "owner": r.owner_app_name,
+                "heldMs": now.saturating_sub(r.acquired_ms),
+                "timeoutMs": r.timeout_ms,
+            })
+        })
+        .collect();
+    let ports: Vec<Value> = device::list_ports()
+        .into_iter()
+        .map(|(name, kind)| json!({ "name": name, "kind": kind }))
+        .collect();
+    json!({ "devices": held, "ports": ports })
+}
+
 /// 权限面板：列出全部应用 + 授权
 #[tauri::command]
 fn admin_list_grants(state: tauri::State<'_, AppState>) -> Value {
@@ -332,7 +395,10 @@ pub fn run() {
             perm_answer,
             open_link,
             admin_list_grants,
-            admin_revoke
+            admin_revoke,
+            admin_info,
+            admin_devices,
+            open_panel
         ])
         .setup(|app| {
             let data_dir = app

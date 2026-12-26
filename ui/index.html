@@ -7,7 +7,7 @@
 </head>
 <body>
   <h1>LinkRun 基座</h1>
-  <p class="sub">链接即应用入口 · 网页更新即应用更新 · 原生能力全部经基座校验</p>
+  <p class="sub" id="info">链接即应用入口 · 网页更新即应用更新 · 原生能力全部经基座校验</p>
 
   <h2>打开应用</h2>
   <div class="row">
@@ -16,12 +16,19 @@
   </div>
   <div id="msg"></div>
 
-  <h2>已授权应用</h2>
-  <div class="list" id="grants"><div class="empty">暂无授权记录</div></div>
-  <div class="row" style="margin-top:8px">
-    <button id="reload" class="ghost">刷新</button>
-    <span class="sub" style="margin:0">撤销后该应用下次调用原生能力会重新弹窗确认</span>
+  <h2>基座</h2>
+  <div class="row">
+    <button id="panel" class="ghost">权限与设备面板</button>
+    <span class="sub" style="margin:0">授权、撤销、串口占用都在那里管</span>
   </div>
+
+  <h2>怎么用</h2>
+  <p class="sub" style="margin:0 0 6px">
+    1. 开发者把网页 + <code>manifest.json</code> 放自己服务器，用 ed25519 私钥签名；<br>
+    2. 用户点 <code>linkrun://域名/路径</code>，基座拉清单、验签、弹权限，然后开窗口；<br>
+    3. 网页里引 <code>linkrun-sdk.js</code>，通过 <code>LinkRun.serial.*</code> 这类接口调原生能力；<br>
+    4. 网页改了内容不用重新安装，刷新就是新版本。
+  </p>
 
 <script>
 const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args || {});
@@ -45,35 +52,21 @@ async function openLink() {
     say('调用基座失败：' + e, 'bad');
   } finally {
     $('go').disabled = false;
+    loadInfo();
   }
 }
 
-async function loadGrants() {
-  const box = $('grants');
-  let all = [];
-  try { all = await invoke('admin_list_grants'); } catch (e) { box.innerHTML = '<div class="empty">读取失败：' + e + '</div>'; return; }
-  if (!all.length) { box.innerHTML = '<div class="empty">暂无授权记录</div>'; return; }
-  box.innerHTML = '';
-  all.forEach(app => {
-    const row = document.createElement('div');
-    row.className = 'item';
-    const perms = app.grants.map(g => g.name).join(', ');
-    row.innerHTML = `<span class="grow"><b>${app.appId}</b><br><span class="tag">${perms}</span></span>`;
-    const btn = document.createElement('button');
-    btn.textContent = '全部撤销';
-    btn.onclick = async () => {
-      await invoke('admin_revoke', { appId: app.appId, perm: null });
-      loadGrants();
-    };
-    row.appendChild(btn);
-    box.appendChild(row);
-  });
+async function loadInfo() {
+  try {
+    const i = await invoke('admin_info');
+    $('info').textContent = `v${i.version} · 运行中会话 ${i.sessions} 个 · 点链接或粘贴地址打开应用`;
+  } catch (e) { /* 忽略：老版本基座没有这个命令 */ }
 }
 
 $('go').onclick = openLink;
 $('link').addEventListener('keydown', e => { if (e.key === 'Enter') openLink(); });
-$('reload').onclick = loadGrants;
-document.addEventListener('DOMContentLoaded', loadGrants);
+$('panel').onclick = () => invoke('open_panel');
+document.addEventListener('DOMContentLoaded', loadInfo);
 </script>
 </body>
 </html>

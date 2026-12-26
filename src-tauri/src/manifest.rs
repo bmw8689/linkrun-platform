@@ -189,6 +189,42 @@ mod tests {
     }
 
     #[test]
+    fn canonical_rule_is_frozen() {
+        // key 升序、删 signature、紧凑无空格、中文不转义 —— 这四条动一条就废掉所有已签清单
+        let raw = r#"{"b":1,"signature":"xx","a":{"z":2,"y":"中"}}"#;
+        let c = canonical_bytes(raw).unwrap();
+        assert_eq!(String::from_utf8(c).unwrap(), r#"{"a":{"y":"中","z":2},"b":1}"#);
+    }
+
+    #[test]
+    fn demo_manifest_signed_by_python_verifies() {
+        // 跨语言一致性：demo 清单是 tools/sign_manifest.py 签的，Rust 这边必须验得过。
+        // 这条挂了说明两边的规范化规则跑偏了。
+        let raw = include_str!("../../demo/manifest.json");
+        let m: Manifest = serde_json::from_str(raw).expect("清单解析失败");
+        let r = verify(&m, raw, &m.origin);
+        assert!(r.is_ok(), "demo 清单验签失败：{:?}", r);
+    }
+
+    #[test]
+    fn tampered_manifest_is_rejected() {
+        let raw = include_str!("../../demo/manifest.json");
+        let bad = raw.replace("\"schema\": 1", "\"schema\": 2");
+        let m: Manifest = serde_json::from_str(&bad).unwrap();
+        assert_eq!(verify(&m, &bad, &m.origin).unwrap_err(), ErrorCode::ManifestSig);
+    }
+
+    #[test]
+    fn origin_mismatch_is_rejected() {
+        let raw = include_str!("../../demo/manifest.json");
+        let m: Manifest = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            verify(&m, raw, "http://evil.example.com").unwrap_err(),
+            ErrorCode::ManifestOrigin
+        );
+    }
+
+    #[test]
     fn wildcard() {
         assert!(wildcard_match("COM*", "COM11"));
         assert!(wildcard_match("/dev/ttyUSB*", "/dev/ttyUSB0"));
