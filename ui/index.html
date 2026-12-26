@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>LinkRun 基座</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <h1>LinkRun 基座</h1>
+  <p class="sub">链接即应用入口 · 网页更新即应用更新 · 原生能力全部经基座校验</p>
+
+  <h2>打开应用</h2>
+  <div class="row">
+    <input id="link" value="linkrun://127.0.0.1:18765/index.html" spellcheck="false" />
+    <button id="go" class="primary">打开</button>
+  </div>
+  <div id="msg"></div>
+
+  <h2>已授权应用</h2>
+  <div class="list" id="grants"><div class="empty">暂无授权记录</div></div>
+  <div class="row" style="margin-top:8px">
+    <button id="reload" class="ghost">刷新</button>
+    <span class="sub" style="margin:0">撤销后该应用下次调用原生能力会重新弹窗确认</span>
+  </div>
+
+<script>
+const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+const $ = id => document.getElementById(id);
+
+function say(text, cls) {
+  $('msg').textContent = text;
+  $('msg').className = cls || '';
+}
+
+async function openLink() {
+  const link = $('link').value.trim();
+  if (!link) return;
+  $('go').disabled = true;
+  say('正在拉取清单、验签…', 'warn');
+  try {
+    const r = await invoke('open_link', { link });
+    if (r.ok) say('已启动会话 ' + r.data.sessionId, 'ok');
+    else say(`${r.error.code}：${r.error.message}`, 'bad');
+  } catch (e) {
+    say('调用基座失败：' + e, 'bad');
+  } finally {
+    $('go').disabled = false;
+  }
+}
+
+async function loadGrants() {
+  const box = $('grants');
+  let all = [];
+  try { all = await invoke('admin_list_grants'); } catch (e) { box.innerHTML = '<div class="empty">读取失败：' + e + '</div>'; return; }
+  if (!all.length) { box.innerHTML = '<div class="empty">暂无授权记录</div>'; return; }
+  box.innerHTML = '';
+  all.forEach(app => {
+    const row = document.createElement('div');
+    row.className = 'item';
+    const perms = app.grants.map(g => g.name).join(', ');
+    row.innerHTML = `<span class="grow"><b>${app.appId}</b><br><span class="tag">${perms}</span></span>`;
+    const btn = document.createElement('button');
+    btn.textContent = '全部撤销';
+    btn.onclick = async () => {
+      await invoke('admin_revoke', { appId: app.appId, perm: null });
+      loadGrants();
+    };
+    row.appendChild(btn);
+    box.appendChild(row);
+  });
+}
+
+$('go').onclick = openLink;
+$('link').addEventListener('keydown', e => { if (e.key === 'Enter') openLink(); });
+$('reload').onclick = loadGrants;
+document.addEventListener('DOMContentLoaded', loadGrants);
+</script>
+</body>
+</html>

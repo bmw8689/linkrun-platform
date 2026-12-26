@@ -1,0 +1,10 @@
+# 忽略构建产物与本地密钥（私钥绝不能进仓库）
+src-tauri/target/
+src-tauri/gen/
+node_modules/
+tools/keys/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+__pycache__/

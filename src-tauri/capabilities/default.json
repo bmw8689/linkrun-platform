@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "允许内置界面（main / perm-*）和所有远程应用窗口（app-*，即会话窗口）调用基座命令",
+  "windows": ["*"],
+  "remote": {
+    "urls": ["http://*", "https://*"]
+  },
+  "permissions": ["core:default"]
+}

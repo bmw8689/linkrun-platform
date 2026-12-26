@@ -1,0 +1,330 @@
+//! LinkRun 基座主进程。
+//! 特权进程，唯一持有系统权限；网页侧永远只是沙箱里的一个渲染进程。
+//! 架构见 ../SPEC.md 与 architecture 文档，这里按模块一一对应。
+
+mod billing;
+mod device;
+mod dialog;
+mod error;
+mod event;
+mod ipc;
+mod manifest;
+mod permission;
+mod protocol;
+mod session;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+
+use error::{ErrorCode, LrError};
+use permission::GrantType;
+
+/// 基座版本，和 Cargo.toml / tauri.conf.json 保持一致。
+pub const BASE_VERSION: &str = "0.1.0";
+
+static COUNTER: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_counter() -> u64 {
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+pub fn now_sec() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// 全局状态。全部字段可 Clone（内部都是 Arc），
+/// 这样阻塞任务里也能拿到表，不用把锁的生命周期拖进 async。
+#[derive(Clone)]
+pub struct AppState {
+    pub app: AppHandle,
+    pub sessions: Arc<Mutex<HashMap<String, session::Session>>>,
+    pub ports: Arc<Mutex<HashMap<String, device::PortEntry>>>,
+    pub devices: Arc<Mutex<device::DeviceTable>>,
+    pub perms: Arc<permission::PermissionService>,
+    pub pending: Arc<Mutex<HashMap<String, dialog::PendingDialog>>>,
+    pub events: event::EventBus,
+    pub billing: Arc<billing::BillingService>,
+}
+
+impl AppState {
+    pub fn new(app: AppHandle, data_dir: &Path) -> Result<Self, String> {
+        let perms = permission::PermissionService::open(&data_dir.join("permissions.db"))
+            .map_err(|e| format!("打开权限库失败：{}", e))?;
+        Ok(AppState {
+            events: event::EventBus::new(app.clone()),
+            app,
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            ports: Arc::new(Mutex::new(HashMap::new())),
+            devices: Arc::new(Mutex::new(device::DeviceTable::default())),
+            perms: Arc::new(perms),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            billing: Arc::new(billing::BillingService::new()),
+        })
+    }
+}
+
+/// 从任意地方拿状态（事件回调、后台线程都用它）。
+pub fn state(app: &AppHandle) -> Option<AppState> {
+    app.try_state::<AppState>().map(|s| s.inner().clone())
+}
+
+// ============================ 命令层 ============================
+
+/// 网页唯一的 IPC 入口。身份只从窗口 label 取，绝不信 payload。
+#[tauri::command]
+async fn linkrun_ipc(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    msg: Value,
+) -> Result<Value, String> {
+    Ok(ipc::handle(state.inner(), window.label(), &msg).await)
+}
+
+/// 权限弹窗问：我要确认谁、哪些权限
+#[tauri::command]
+fn perm_pending(window: tauri::WebviewWindow, state: tauri::State<'_, AppState>) -> Value {
+    let label = window.label().to_string();
+    if let Ok(m) = state.pending.lock() {
+        if let Some(p) = m.get(&label) {
+            return json!({ "appId": p.app_id, "appName": p.app_name, "perms": p.perms });
+        }
+    }
+    Value::Null
+}
+
+/// 权限弹窗答：deny / once / session / persistent
+#[tauri::command]
+fn perm_answer(window: tauri::WebviewWindow, state: tauri::State<'_, AppState>, choice: String) -> bool {
+    let label = window.label().to_string();
+    if let Ok(mut m) = state.pending.lock() {
+        if let Some(p) = m.remove(&label) {
+            let _ = p.tx.send(choice);
+            return true;
+        }
+    }
+    false
+}
+
+/// 主界面里手输 linkrun:// 链接（没配协议关联时的调试入口）
+#[tauri::command]
+async fn open_link(app: AppHandle, link: String) -> Value {
+    match open_linkrun(app, link).await {
+        Ok(sid) => json!({ "ok": true, "data": { "sessionId": sid } }),
+        Err(e) => json!({ "ok": false, "error": { "code": e.code, "message": e.message } }),
+    }
+}
+
+/// 权限面板：列出全部应用 + 授权
+#[tauri::command]
+fn admin_list_grants(state: tauri::State<'_, AppState>) -> Value {
+    let all: Vec<Value> = state
+        .perms
+        .list_all()
+        .into_iter()
+        .map(|(app_id, grants)| json!({ "appId": app_id, "grants": grants }))
+        .collect();
+    json!(all)
+}
+
+/// 权限面板：撤销某应用全部权限
+#[tauri::command]
+fn admin_revoke(app_id: String, perm: Option<String>, state: tauri::State<'_, AppState>) -> Value {
+    let _ = state.perms.revoke(&app_id, perm.as_deref());
+    json!({ "ok": true })
+}
+
+// ============================ 应用启动总线 ============================
+
+/// 架构文档 §一 的「运行流程总线」，一步不省：
+/// 链接 → 拉清单 → 验签/验 origin/验版本 → 权限校验 → 建会话 → 开窗口
+pub async fn open_linkrun(app: AppHandle, raw: String) -> Result<String, LrError> {
+    let st = state(&app).ok_or_else(|| LrError::internal("状态未初始化"))?;
+
+    // 1. 链接解析
+    let link = protocol::parse(&raw)?;
+
+    // 2. 清单 + 签名 + origin + 版本
+    let (m, raw_text) = manifest::fetch(&link.origin).await?;
+    manifest::verify(&m, &raw_text, &link.origin)?;
+    manifest::check_version(&m)?;
+
+    // 3. 权限校验弹窗（一次问全）
+    let choice = dialog::ask_before_launch(&st, &m.app_id, &m.name, &m.permissions).await?;
+
+    // 4. 建会话
+    let page = link.page_url(&m.entry)?;
+    let sid = session::new_session_id(&m.app_id);
+    let mut sess = session::Session::new(sid.clone(), Arc::new(m.clone()), link.origin.clone());
+    if matches!(choice, Some(GrantType::Session)) {
+        for p in &m.permissions {
+            sess.session_grants.insert(p.clone());
+        }
+    }
+    st.sessions
+        .lock()
+        .map_err(|_| LrError::internal("会话表锁失效"))?
+        .insert(sid.clone(), sess);
+
+    // 5. 开独立的 Web 渲染会话（窗口 label = sessionId，身份来源）
+    let title = m.name.clone();
+    let app3 = app.clone();
+    let sid2 = sid.clone();
+    app.run_on_main_thread(move || {
+        let built = WebviewWindowBuilder::new(&app3, &sid2, WebviewUrl::External(page))
+            .title(title)
+            .inner_size(1200.0, 800.0)
+            .min_inner_size(480.0, 360.0)
+            .build();
+        if let Err(err) = built {
+            eprintln!("[linkrun] 建窗口失败：{}", err);
+        }
+    })
+    .map_err(|e| LrError::internal(format!("建窗口失败：{}", e)))?;
+
+    Ok(sid)
+}
+
+/// 会话回收：窗口一关，权限、串口、设备占用全部释放。不做事的话就会漏资源。
+pub fn cleanup_session(app: &AppHandle, session_id: &str) {
+    let Some(st) = state(app) else { return };
+
+    let removed = st.sessions.lock().ok().and_then(|mut m| m.remove(session_id));
+    if removed.is_none() {
+        return; // 不是应用会话（可能是内置界面窗口）
+    }
+
+    // 关掉它占的所有串口
+    let mut freed_keys: Vec<String> = Vec::new();
+    if let Ok(mut table) = st.ports.lock() {
+        let handles: Vec<String> = table
+            .iter()
+            .filter(|(_, e)| e.session_id == session_id)
+            .map(|(h, _)| h.clone())
+            .collect();
+        for h in handles {
+            table.remove(&h);
+        }
+    }
+    // 释放设备表里属于它的条目
+    if let Ok(mut dev) = st.devices.lock() {
+        for rec in dev.release_session(session_id) {
+            freed_keys.push(rec.device_key);
+        }
+    }
+    for key in freed_keys {
+        st.events.broadcast(
+            event::EV_DEVICE_CHANGE,
+            json!({ "deviceKey": key, "status": "free", "reason": "session-closed" }),
+        );
+    }
+}
+
+/// 回收线程：每秒扫一次。
+/// 干两件事：① 窗口没了的会话直接清理（不用依赖窗口事件回调）② 超时设备回收。
+pub fn spawn_reaper(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let Some(st) = state(&app) else { continue };
+
+        // ① 会话对应窗口已经关闭 → 回收权限/串口/设备
+        let alive: Vec<String> = st
+            .sessions
+            .lock()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        for sid in alive {
+            // 刚建的会话给窗口 5 秒宽限，避免窗口还没建好就被回收
+            let young = st
+                .sessions
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&sid).map(|s| now_sec() - s.opened_at < 5))
+                .unwrap_or(false);
+            if young {
+                continue;
+            }
+            if app.get_webview_window(&sid).is_none() {
+                cleanup_session(&app, &sid);
+            }
+        }
+        let expired = st
+            .devices
+            .lock()
+            .map(|mut d| d.reap(now_ms()))
+            .unwrap_or_default();
+        for rec in expired {
+            if let Ok(mut table) = st.ports.lock() {
+                table.remove(&rec.handle);
+            }
+            st.events.emit(
+                &rec.owner_session,
+                event::EV_DEVICE_PREEMPT,
+                json!({ "deviceKey": rec.device_key, "reason": "timeout" }),
+            );
+            st.events.broadcast(
+                event::EV_DEVICE_CHANGE,
+                json!({ "deviceKey": rec.device_key, "status": "free", "reason": "timeout" }),
+            );
+        }
+    });
+}
+
+// ============================ 启动 ============================
+
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            linkrun_ipc,
+            perm_pending,
+            perm_answer,
+            open_link,
+            admin_list_grants,
+            admin_revoke
+        ])
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("拿不到数据目录：{}", e))?;
+            let st = AppState::new(app.handle().clone(), &data_dir).map_err(|e| {
+                Box::new(std::io::Error::other(e)) as Box<dyn std::error::Error>
+            })?;
+            app.manage(st);
+
+            spawn_reaper(app.handle().clone());
+
+            // 协议关联（正式版由系统把 linkrun:// 作为命令行参数传进来）
+            if let Some(raw) = std::env::args().skip(1).find(|a| a.starts_with("linkrun://")) {
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    match open_linkrun(h, raw).await {
+                        Ok(sid) => println!("[linkrun] 已启动会话 {}", sid),
+                        Err(e) => eprintln!("[linkrun] 打开失败 {}: {}", e.code, e.message),
+                    }
+                });
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("LinkRun 启动失败");
+}
+
+/// 让测试和外部模块能拿到错误码字符串
+pub fn code_str(c: ErrorCode) -> &'static str {
+    c.as_str()
+}

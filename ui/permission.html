@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>权限申请</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <h1>权限申请</h1>
+  <p class="sub" id="who">加载中…</p>
+
+  <div class="list" id="perms"></div>
+
+  <h2>选择授权范围</h2>
+  <div class="row">
+    <button id="once" class="ghost">仅本次</button>
+    <button id="session" class="ghost">本次运行期间</button>
+    <button id="persist" class="primary">始终允许</button>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button id="deny">拒绝</button>
+    <span class="sub" style="margin:0">关掉这个窗口等于拒绝</span>
+  </div>
+
+<script>
+const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+
+async function boot() {
+  const p = await invoke('perm_pending');
+  if (!p) { document.getElementById('who').textContent = '没有待确认的请求'; return; }
+  document.getElementById('who').innerHTML =
+    `<b>${p.appName}</b> <span class="tag">${p.appId}</span> 请求使用以下能力：`;
+  const box = document.getElementById('perms');
+  box.innerHTML = '';
+  p.perms.forEach(name => {
+    const d = document.createElement('div');
+    d.className = 'item';
+    d.innerHTML = `<span class="grow mono">${name}</span><span class="tag">${desc(name)}</span>`;
+    box.appendChild(d);
+  });
+}
+
+function desc(name) {
+  return ({
+    serial: '串口读写：可打开本机串口、收发数据',
+    file: '本地文件读写',
+    bluetooth: '蓝牙',
+    gpio: 'GPIO 引脚',
+    crossApp: '与其他应用交换消息'
+  })[name] || '未知能力';
+}
+
+async function answer(choice) {
+  await invoke('perm_answer', { choice });
+  window.close();
+}
+
+document.getElementById('once').onclick = () => answer('once');
+document.getElementById('session').onclick = () => answer('session');
+document.getElementById('persist').onclick = () => answer('persistent');
+document.getElementById('deny').onclick = () => answer('deny');
+boot();
+</script>
+</body>
+</html>

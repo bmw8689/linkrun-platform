@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "appId": "com.norma.servo",
+  "name": "舵机调试台",
+  "version": "0.1.0",
+  "origin": "http://127.0.0.1:18765",
+  "entry": "/index.html",
+  "minimumLinkRunVersion": "0.1.0",
+  "publicKey": "mpxJCZjQp6AoQ3jBjmQbXELBugZtVFttRq0bNLx1H7s=",
+  "permissions": [
+    "serial"
+  ],
+  "serial": {
+    "allowPaths": [
+      "COM*",
+      "/dev/ttyUSB*",
+      "/dev/ttyACM*"
+    ],
+    "allowBaud": [
+      9600,
+      19200,
+      57600,
+      115200,
+      500000,
+      1000000
+    ]
+  },
+  "billing": {
+    "freeSeconds": 0,
+    "priceCentsPerMinute": 10,
+    "verifyUrl": ""
+  },
+  "offline": {
+    "cacheList": [
+      "/index.html"
+    ]
+  },
+  "signature": "Kdz+WOIKTUq7mSIL0DF5WUl+t1u2crdY7kvEVYElMKQWccYKKuUNBGYCcMHT/3ruqKHzpjSX6OE5M7yUQG3LDw=="
+}
