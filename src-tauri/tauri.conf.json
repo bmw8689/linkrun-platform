@@ -29,5 +29,14 @@
       "icons/128x128.png",
       "icons/icon.png"
     ]
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "linkrun"
+        ]
+      }
+    }
   }
 }

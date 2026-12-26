@@ -1,5 +1,7 @@
 # LinkRun Platform 最小验证版
 
+[![CI](https://github.com/bmw8689/linkrun-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/bmw8689/linkrun-platform/actions/workflows/ci.yml)
+
 设计者：陈伟华（Norma） · 仓库：https://github.com/bmw8689/linkrun-platform · 开放共建，见 `CONTRIBUTING.md`
 
 一次安装的基座：`linkrun://` 链接就是应用入口，网页更新就是应用更新，
@@ -93,7 +95,29 @@ cargo run --bin linkrun-sign -- --key ../tools/keys/dev.key \
 
 ---
 
-## 4. 安全边界（读代码时盯这四处）
+## 4. 协议关联：点链接就直接开应用
+
+基座已经接了 `tauri-plugin-deep-link` + `tauri-plugin-single-instance`，行为是这样：
+
+| 场景 | 结果 |
+|---|---|
+| 基座没开，点 `linkrun://...` | 系统拉起基座，链接从命令行参数进来，直接开应用窗口 |
+| 基座开着，再点另一个链接 | 不会开第二个基座；旧基座被叫到前台，新链接在里面开新会话 |
+| 同一个应用开两次 | 两个独立会话，各占各的串口（第二个会被 `E_DEVICE_BUSY` 挡住） |
+
+开发态注册（打包安装后系统会自动注册，不用这一步）：
+
+```bash
+# 基座跑起来时会自动 register_all()；也可以手动把链接丢给它
+gio open "linkrun://127.0.0.1:18765/index.html"     # Linux
+open   "linkrun://127.0.0.1:18765/index.html"       # macOS
+start  ""  "linkrun://127.0.0.1:18765/index.html"   # Windows
+```
+
+Linux 上如果系统不认这个协议，看 `~/.local/share/applications/` 下有没有生成 `.desktop`
+（里面要有 `MimeType=x-scheme-handler/linkrun;`），没有就重跑一次基座让它注册。
+
+## 5. 安全边界（读代码时盯这四处）
 
 1. `ipc.rs::handle` 第一行：身份只从窗口 label 取，`payload` 里的 appId/sessionId 完全不看。
 2. `ipc.rs::ensure_perm`：每次硬件调用前都查「manifest 声明过」+「已授权」，两个都过才放行。
@@ -105,10 +129,10 @@ cargo run --bin linkrun-sign -- --key ../tools/keys/dev.key \
 
 ---
 
-## 5. 已知限制 / 下一步
+## 6. 已知限制 / 下一步
 
-- **协议关联没做**：现在靠命令行参数和主页手输链接。正式版要加 `tauri-plugin-deep-link`，
-  并在安装包里注册 `linkrun://`（Windows 注册表 / macOS Info.plist / Linux .desktop）。
+- **协议关联已做，但只验证到代码层**：`linkrun://` 的注册与转发逻辑写完了，真正的系统级点击
+  要在你本机跑一次才算数（我这边没有桌面环境）。
 - **远程页面 IPC 依赖 capabilities**：`capabilities/default.json` 里给了 `http://*`、`https://*`。
   上线要收紧成你自己的域名白名单，否则等于把 IPC 开放给任意网站。
 - **计费是骨架**：`billing.rs` 只做本地免费时长递减，远端 `verifyUrl` 逻辑留空（空=不限时）。
@@ -116,13 +140,13 @@ cargo run --bin linkrun-sign -- --key ../tools/keys/dev.key \
 - **串口路径白名单**：Windows 用 `COM*`，Linux/macOS 用 `/dev/ttyUSB*`、`/dev/ttyACM*`，
   按你自己的机器改。
 
----
+## 7. 本机验证情况（说实话）
 
-## 6. 本机验证情况（说实话）
+我本地这台机器缺 `webkit2gtk-4.1` 系统库，**编译验证放到 CI 里做**
+（`.github/workflows/ci.yml`：Ubuntu + Tauri 依赖 + `cargo check --all-targets` + `cargo test`），
+每次推代码 GitHub 会真编一遍。本地只做到了「rustc 语法级零错误」。
 
-这套代码在这个环境里 **Rust 部分没有编译过**（环境里没有 cargo，装 Tauri 依赖也很重），
-所以第一次 `cargo tauri dev` 有可能要修几个小地方（多半是 Tauri 2 的小版本 API 差异）。
-已经实测通过的部分：
+已经在本机实测通过的部分：
 
 - 清单签名 + 验签：`tools/sign_manifest.py` 生成 → 签名 → 校验，全部通过；
 - demo 站点三件套可达：`index.html` / `manifest.json` / `linkrun-sdk.js` 均 200；

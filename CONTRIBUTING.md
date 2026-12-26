@@ -24,7 +24,8 @@
 
 | 方向 | 起点 | 说明 |
 |---|---|---|
-| 协议关联 `linkrun://` | `src-tauri/lib.rs` 启动处 | 接 `tauri-plugin-deep-link`，注册 Windows 注册表 / macOS Info.plist / Linux .desktop |
+| ~~协议关联 `linkrun://`~~ ✅ 已做 | `src-tauri/lib.rs` | deep-link + single-instance 已接；剩下的是各平台打包验证 |
+| 权限管理独立窗口 | `ui/` + 新命令 | 现在授权管理挂在主页里，架构文档要求独立面板 |
 | 蓝牙 / GPIO | `device.rs` + `ipc.rs` | 照 serial 的写法复制一套：占用表 → 白名单 → 句柄 → 事件 |
 | 离线缓存 | `manifest.offline.cacheList` | 按 appId 分目录，ETag 增量更新，断网兜底 |
 | 计费 | `billing.rs` | 远端 `verifyUrl` 校验 + 本地计时 + 耗尽时推 `time-out` 并拦截硬件接口 |

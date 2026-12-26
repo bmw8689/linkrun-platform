@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_deep_link::DeepLinkExt;
 
 use error::{ErrorCode, LrError};
 use permission::GrantType;
@@ -286,8 +287,45 @@ pub fn spawn_reaper(app: AppHandle) {
 
 // ============================ 启动 ============================
 
+/// 从命令行参数里挑出 linkrun:// 链接（Windows/Linux 的协议关联就是这么传进来的）
+fn link_from_args(argv: &[String]) -> Option<String> {
+    argv.iter()
+        .skip(1)
+        .find(|a| a.starts_with("linkrun://"))
+        .cloned()
+}
+
+/// 打开一个链接（异步跑，不阻塞 UI 线程）
+fn spawn_open(app: &AppHandle, raw: String) {
+    let h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match open_linkrun(h, raw).await {
+            Ok(sid) => println!("[linkrun] 已启动会话 {}", sid),
+            Err(e) => eprintln!("[linkrun] 打开失败 {}: {}", e.code, e.message),
+        }
+    });
+}
+
+/// 把基座主窗口拉回前台（用户又点了一个链接时）
+fn focus_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
+        // 单实例必须最先注册：用户再点一个 linkrun:// 时系统会另起一个进程，
+        // 这里拦下来，把链接转给已经在跑的基座，避免开出一堆基座窗口。
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            focus_main(app);
+            if let Some(raw) = link_from_args(&argv) {
+                spawn_open(app, raw);
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
         .invoke_handler(tauri::generate_handler![
             linkrun_ipc,
             perm_pending,
@@ -308,15 +346,29 @@ pub fn run() {
 
             spawn_reaper(app.handle().clone());
 
-            // 协议关联（正式版由系统把 linkrun:// 作为命令行参数传进来）
-            if let Some(raw) = std::env::args().skip(1).find(|a| a.starts_with("linkrun://")) {
-                let h = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    match open_linkrun(h, raw).await {
-                        Ok(sid) => println!("[linkrun] 已启动会话 {}", sid),
-                        Err(e) => eprintln!("[linkrun] 打开失败 {}: {}", e.code, e.message),
-                    }
-                });
+            // ① 把 linkrun:// 注册进系统（macOS 走 Info.plist，不需要这步；打包安装后自动生效，
+            //    开发态靠这里手动注册，不然点链接系统不认识）
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            {
+                if let Err(e) = app.deep_link().register_all() {
+                    eprintln!("[linkrun] 注册 linkrun:// 失败：{}", e);
+                }
+            }
+
+            // ② 基座已在运行时的链接回调（Windows/macOS 走这里）
+            let h = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                focus_main(&h);
+                for url in event.urls() {
+                    eprintln!("[linkrun] 收到系统链接 {}", url);
+                    spawn_open(&h, url.to_string());
+                }
+            });
+
+            // ③ 首次冷启动时链接是命令行参数
+            let argv: Vec<String> = std::env::args().collect();
+            if let Some(raw) = link_from_args(&argv) {
+                spawn_open(app.handle(), raw);
             }
             Ok(())
         })
