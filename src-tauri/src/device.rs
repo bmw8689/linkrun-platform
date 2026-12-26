@@ -4,7 +4,6 @@
 use crate::error::{ErrorCode, LrError};
 use serialport::{SerialPort, SerialPortInfo};
 use std::collections::HashMap;
-use std::io::Read;
 use std::time::Duration;
 
 pub const DEFAULT_TIMEOUT_MS: u128 = 60_000;
@@ -130,7 +129,13 @@ pub struct PortEntry {
 /// 枚举本机串口，只给名字和类型，不给内部细节。
 pub fn list_ports() -> Vec<(String, String)> {
     match serialport::available_ports() {
-        Ok(list) => list.into_iter().map(|p| (p.port_name, kind_of(&p))).collect(),
+        Ok(list) => list
+            .into_iter()
+            .map(|p| {
+                let kind = kind_of(&p);
+                (p.port_name, kind)
+            })
+            .collect(),
         Err(_) => vec![],
     }
 }
